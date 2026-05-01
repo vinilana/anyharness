@@ -90,10 +90,7 @@ Pré-requisitos: Node 20+ e um cliente MCP (Claude Code, Cursor ou Codex). O ser
    {
      "mcpServers": {
        "anyharness": {
-         "command": "anyharness",
-         "env": {
-           "HARNESS_ROOT": ".harness"
-         }
+         "command": "anyharness"
        }
      }
    }
