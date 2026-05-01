@@ -5,6 +5,6 @@
 
 import { createHarnessServer, runStdio } from './server/index.js';
 
-const harnessRoot = '.harness';
+const harnessRoot = (process.env.HARNESS_ROOT?.trim() || ' .harness').trim();
 
 await runStdio(createHarnessServer({ harnessRoot }));
