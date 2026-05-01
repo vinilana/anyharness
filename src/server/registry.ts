@@ -24,6 +24,8 @@ import {
   JudgeListOutput,
   JudgeReviewInput,
   JudgeReviewOutput,
+  JudgeRecordInput,
+  JudgeRecordOutput,
   SessionStartInput,
   SessionStartOutput,
   SessionAppendInput,
@@ -48,7 +50,7 @@ import {
 import {
   handleJudgeList,
   handleJudgeReview,
-  type LlmRunner,
+  handleJudgeRecord,
 } from '../judges/index.js';
 import {
   handleSessionStart,
@@ -79,7 +81,6 @@ export type AnyToolDefinition = ToolDefinition<ZodTypeAny, ZodTypeAny>;
 
 export interface ToolRegistryDeps {
   readonly paths: HarnessPaths;
-  readonly llmRunner: LlmRunner;
 }
 
 /**
@@ -87,15 +88,15 @@ export interface ToolRegistryDeps {
  * authoritative list of tools advertised over MCP.
  */
 export function buildToolRegistry(deps: ToolRegistryDeps): AnyToolDefinition[] {
-  const { paths, llmRunner } = deps;
+  const { paths } = deps;
 
-  // Single recorder used by both sensor.run and judge.review wrappers.
+  // Single recorder used by sensor.run and judge.record wrappers.
   const recorder = (event: SteeringEvent): Promise<void> =>
     recordSteeringEvent(paths, event);
 
   const tools: AnyToolDefinition[] = [
     defineTool({
-      name: 'sensor.list',
+      name: 'sensor_list',
       description:
         'List registered sensors, optionally filtered by kind or regulation.',
       inputSchema: SensorListInput,
@@ -103,7 +104,7 @@ export function buildToolRegistry(deps: ToolRegistryDeps): AnyToolDefinition[] {
       handler: (input) => handleSensorList(paths, input),
     }),
     defineTool({
-      name: 'sensor.run',
+      name: 'sensor_run',
       description:
         'Run a sensor by id against an optional target. Output is normalized JSON.',
       inputSchema: SensorRunInput,
@@ -111,33 +112,44 @@ export function buildToolRegistry(deps: ToolRegistryDeps): AnyToolDefinition[] {
       handler: (input) => handleSensorRun(paths, input, { recorder }),
     }),
     defineTool({
-      name: 'sensor.register',
+      name: 'sensor_register',
       description: 'Register or update a sensor entry under .harness/sensors/.',
       inputSchema: SensorRegisterInput,
       outputSchema: SensorRegisterOutput,
       handler: (input) => handleSensorRegister(paths, input),
     }),
     defineTool({
-      name: 'judge.list',
+      name: 'judge_list',
       description: 'List available LLM-as-judge rubrics.',
       inputSchema: JudgeListInput,
       outputSchema: JudgeListOutput,
       handler: (input) => handleJudgeList(paths, input),
     }),
     defineTool({
-      name: 'judge.review',
+      name: 'judge_review',
       description:
-        'Run an LLM-as-judge review for a target against a rubric. Returns SensorOutput.',
+        'Prepare a judge review by rendering the rubric prompt, schema, and context. ' +
+        'Returns the envelope the client needs to perform inference. ' +
+        'The client then submits the verdict via judge.record.',
       inputSchema: JudgeReviewInput,
       outputSchema: JudgeReviewOutput,
+      handler: (input) => handleJudgeReview(paths, input),
+    }),
+    defineTool({
+      name: 'judge_record',
+      description:
+        'Submit the agent\'s structured judge review for validation against the rubric ' +
+        'schema and recording in the steering log.',
+      inputSchema: JudgeRecordInput,
+      outputSchema: JudgeRecordOutput,
       handler: async (input) => {
-        const output = await handleJudgeReview(paths, llmRunner, input);
+        const output = await handleJudgeRecord(paths, input);
         await recordJudgeSteering(recorder, input.rubric_id, input.target, output);
         return output;
       },
     }),
     defineTool({
-      name: 'session.start',
+      name: 'session_start',
       description:
         'Open a new session for a workflow or contract; returns a session_id.',
       inputSchema: SessionStartInput,
@@ -145,44 +157,44 @@ export function buildToolRegistry(deps: ToolRegistryDeps): AnyToolDefinition[] {
       handler: (input) => handleSessionStart(paths, input),
     }),
     defineTool({
-      name: 'session.append',
+      name: 'session_append',
       description: 'Append an event to an existing session log.',
       inputSchema: SessionAppendInput,
       outputSchema: SessionAppendOutput,
       handler: (input) => handleSessionAppend(paths, input),
     }),
     defineTool({
-      name: 'session.get',
+      name: 'session_get',
       description: 'Read the header and full event log for a session.',
       inputSchema: SessionGetInput,
       outputSchema: SessionGetOutput,
       handler: (input) => handleSessionGet(paths, input),
     }),
     defineTool({
-      name: 'contract.spec.validate',
+      name: 'contract_spec_validate',
       description:
         'Validate an artifact against a spec by dispatching its checks (sensors and judges).',
       inputSchema: ContractSpecValidateInput,
       outputSchema: ContractSpecValidateOutput,
       handler: (input) =>
-        handleContractSpecValidate(paths, defaultRunners(paths, llmRunner), input),
+        handleContractSpecValidate(paths, defaultRunners(paths), input),
     }),
     defineTool({
-      name: 'contract.task.next',
+      name: 'contract_task_next',
       description: 'Return the next pending task for a spec, or null if none remain.',
       inputSchema: ContractTaskNextInput,
       outputSchema: ContractTaskNextOutput,
       handler: (input) => handleContractTaskNext(paths, input),
     }),
     defineTool({
-      name: 'contract.task.complete',
+      name: 'contract_task_complete',
       description: 'Mark a task complete with one or more evidence entries.',
       inputSchema: ContractTaskCompleteInput,
       outputSchema: ContractTaskCompleteOutput,
       handler: (input) => handleContractTaskComplete(paths, input),
     }),
     defineTool({
-      name: 'harness.steer.suggest',
+      name: 'harness_steer_suggest',
       description:
         'Inspect the steering log and propose new guides, sensors, or rule consolidations.',
       inputSchema: SteerSuggestInput,

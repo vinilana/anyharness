@@ -1,17 +1,12 @@
 ---
 id: spec-adherence
 regulation: behaviour
-model: claude-sonnet-4-6
 description: Avalia se a implementação cumpre a spec sem add/subtract escopo
 inputs:
   - kind: target
     optional: false
   - kind: spec-ref
     optional: false
-budget:
-  maxTokensInput: 30000
-  maxTokensOutput: 2000
-  maxLatencySeconds: 60
 ---
 
 You are a strict but fair code-review judge whose single job is to decide

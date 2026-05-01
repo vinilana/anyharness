@@ -60,23 +60,24 @@ describe('MCP server handshake', () => {
     expect(version?.name).toBe('anyharness');
   });
 
-  it('advertises the MVP tool surface (>=12 tools)', async () => {
+  it('advertises the MVP tool surface (>=13 tools)', async () => {
     const result = await handle.client.listTools();
-    expect(result.tools.length).toBeGreaterThanOrEqual(12);
+    expect(result.tools.length).toBeGreaterThanOrEqual(13);
     const names = new Set(result.tools.map((t) => t.name));
     for (const expected of [
-      'sensor.list',
-      'sensor.run',
-      'sensor.register',
-      'judge.list',
-      'judge.review',
-      'session.start',
-      'session.append',
-      'session.get',
-      'contract.spec.validate',
-      'contract.task.next',
-      'contract.task.complete',
-      'harness.steer.suggest',
+      'sensor_list',
+      'sensor_run',
+      'sensor_register',
+      'judge_list',
+      'judge_review',
+      'judge_record',
+      'session_start',
+      'session_append',
+      'session_get',
+      'contract_spec_validate',
+      'contract_task_next',
+      'contract_task_complete',
+      'harness_steer_suggest',
     ]) {
       expect(names.has(expected), `missing tool '${expected}'`).toBe(true);
     }

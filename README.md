@@ -50,7 +50,7 @@ Três adições conceituais sobre o modelo da Birgitta Böckeler que o harness i
 | --- | --- | --- | --- |
 | Guides | `resources/` | `harness://guides/{kind}/{id}` | feedforward |
 | Sensors | `tools/` | `sensor.run`, `sensor.list`, `sensor.register` | feedback computacional |
-| Judges | `tools/` | `judge.review`, `judge.list` | feedback inferencial |
+| Judges | `tools/` | `judge.list`, `judge.review`, `judge.record` | feedback inferencial (cliente avalia) |
 | Sessions | `tools/` + `resources/` | `session.start`, `session.append`, `session.get` | estado |
 | Contracts → Specs | `resources/` + `tools/` | `harness://contracts/specs/{id}`, `contract.spec.validate` | feedforward (behaviour) |
 | Contracts → Tasks | `tools/` | `contract.task.next`, `contract.task.complete` | execução |
@@ -63,7 +63,7 @@ Toda sensor/judge declara uma `regulation` — `maintainability` (legibilidade, 
 
 ## Getting Started
 
-Pré-requisitos: Node 20+, um cliente MCP (Claude Code, Cursor ou Codex), opcionalmente `ANTHROPIC_API_KEY` (apenas se for usar `judge.review`).
+Pré-requisitos: Node 20+ e um cliente MCP (Claude Code, Cursor ou Codex). O servidor não chama LLM por conta própria — a inferência dos judges é feita pelo próprio cliente conectado, então **nenhuma API key extra** é necessária.
 
 1. **Instale o pacote**
 
@@ -92,7 +92,6 @@ Pré-requisitos: Node 20+, um cliente MCP (Claude Code, Cursor ou Codex), opcion
        "anyharness": {
          "command": "anyharness",
          "env": {
-           "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}",
            "HARNESS_ROOT": ".harness"
          }
        }
@@ -116,7 +115,9 @@ Pré-requisitos: Node 20+, um cliente MCP (Claude Code, Cursor ou Codex), opcion
 
 6. **Adicione uma spec** em `.harness/contracts/specs/<id>.yaml` com `acceptanceCriteria`, `checks` e `tasks`. Use `contract.task.next({ spec_id })` para iterar.
 
-7. **Inspecione o steering loop** depois de algumas execuções: `harness.steer.suggest()` consome o log em `.harness/.local/steering/log.jsonl` e propõe novos guides quando o mesmo problema recorre.
+7. **Rode um judge** quando precisar de feedback semântico: o cliente chama `judge.review({ rubric_id, target })`, recebe `{ instructions, schema, context }`, raciocina e devolve a review estruturada via `judge.record({ rubric_id, target, result })`. Sem chamada de LLM saindo do servidor.
+
+8. **Inspecione o steering loop** depois de algumas execuções: `harness.steer.suggest()` consome o log em `.harness/.local/steering/log.jsonl` e propõe novos guides quando o mesmo problema recorre.
 
 A partir daqui, cada subsistema tem seção dedicada abaixo.
 
@@ -144,10 +145,9 @@ Requisito mínimo: Node.js 20 ou superior.
 
 | Variável | Obrigatória | Descrição |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | Somente para `judge.review` | Chave da API Anthropic. O servidor sobe e responde a todas as outras tools sem ela; a construção do cliente Anthropic é lazy, ocorre na primeira chamada a `judge.review`. |
 | `HARNESS_ROOT` | Não | Caminho para a pasta `.harness/` do projeto. Default: `.harness` (relativo ao cwd do processo). |
 
-`ANTHROPIC_API_KEY` nunca deve ser colocada dentro de `.harness/`. Passe-a pelo ambiente do processo (`.env` local, variável de shell, secret do CI).
+O servidor **não** lê `ANTHROPIC_API_KEY` (nem qualquer chave de modelo). Como a inferência dos judges fica a cargo do cliente MCP, o servidor é stateless em relação a credenciais de LLM.
 
 ### Configuração no Claude Code
 
@@ -159,7 +159,6 @@ Crie ou edite `.mcp.json` na raiz do repositório:
     "anyharness": {
       "command": "anyharness",
       "env": {
-        "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}",
         "HARNESS_ROOT": ".harness"
       }
     }
@@ -176,7 +175,6 @@ Se o pacote não estiver instalado globalmente, substitua `"command"` por `"npx"
       "command": "npx",
       "args": ["anyharness"],
       "env": {
-        "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}",
         "HARNESS_ROOT": ".harness"
       }
     }
@@ -194,7 +192,6 @@ Em `.cursor/mcp.json`:
     "anyharness": {
       "command": "anyharness",
       "env": {
-        "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}",
         "HARNESS_ROOT": ".harness"
       }
     }
@@ -211,7 +208,6 @@ mcp_servers:
   - name: anyharness
     command: anyharness
     env:
-      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"
       HARNESS_ROOT: .harness
 ```
 
@@ -253,8 +249,6 @@ Cold start garantido em menos de 1 segundo (SPEC §12). O watcher `chokidar` sob
     │   └── <session_id>.jsonl
     ├── steering/
     │   └── log.jsonl
-    ├── judges/
-    │   └── costs.jsonl
     └── telemetry/
         └── mcp.jsonl
 ```
@@ -277,8 +271,8 @@ Um arquivo `.yaml` por sensor registrado. Cada arquivo declara o `command` a exe
 
 Dois arquivos por rubrica:
 
-- `<rubric_id>.md` — prompt versionado, lido pelo caller Anthropic. Modelo default: `claude-sonnet-4-6`, `temperature: 0`.
-- `<rubric_id>.schema.json` — schema zod-compatível que valida o output JSON do judge antes de retornar ao cliente.
+- `<rubric_id>.md` — prompt versionado, renderizado pelo servidor e devolvido ao cliente MCP em `judge.review` (o cliente é quem executa a inferência).
+- `<rubric_id>.schema.json` — JSON Schema que valida o output da review antes que `judge.record` o aceite e o agregue no envelope SPEC §9.
 
 Mudanças disparam `notifications/tools/list_changed`.
 
@@ -297,7 +291,6 @@ Dados de runtime, gitignored. Criados automaticamente pelo servidor no `start()`
 
 - `sessions/` — um arquivo `.jsonl` por sessão (append-only), escrito por `session.append`.
 - `steering/log.jsonl` — eventos de execução de sensor e judge, consumidos por `harness.steer.suggest`.
-- `judges/costs.jsonl` — log de custo de chamadas Anthropic por chamada a `judge.review`.
 - `telemetry/mcp.jsonl` — log estruturado de todas as tool calls (nome, timestamp, resultado ok/erro).
 
 ---
@@ -494,83 +487,156 @@ Exemplos concretos de `inconclusive`:
 
 ## Judges
 
-Judges são avaliadores **LLM-as-judge**: feedback inferencial sobre propriedades semânticas que sensors computacionais (ESLint, tsc, Semgrep) não conseguem inspecionar — adesão a spec, qualidade de teste, over-engineering. Diferente de um sensor, um judge é **caro** (chama API), **probabilístico** (mitigado, não eliminado) e roda **sob demanda** — tipicamente em pontos de gate (fim de tarefa, pré-merge), não em cada salvar de arquivo. O contraponto é deliberado: sensors fecham o "maintainability harness"; judges fecham o "behaviour harness".
+Judges são avaliadores **inferenciais**: feedback semântico sobre propriedades que sensors computacionais (ESLint, tsc, Semgrep) não conseguem inspecionar — adesão a spec, qualidade de teste, over-engineering. Sensors fecham o *maintainability harness*; judges fecham o *behaviour harness*.
+
+### Servidor não chama LLM
+
+Diferente do modelo "LLM-as-judge clássico", o `anyharness` **não chama nenhum LLM por conta própria**. A inferência é feita pelo próprio cliente MCP que está conectado — Claude Code, Cursor, Codex, ou qualquer outro agente compatível —, que já é um modelo capaz de raciocinar sobre o prompt da rubric. O servidor cuida exclusivamente de:
+
+1. Versionar a rubric (`.harness/judges/<id>.md`).
+2. Renderizar o prompt com o contexto certo (target + spec opcional).
+3. Validar o output da review contra o schema (`.harness/judges/<id>.schema.json`).
+4. Normalizar e logar o resultado para o steering loop.
+
+Resultado: zero `ANTHROPIC_API_KEY` no servidor, zero dependência de SDK de modelo, zero custo extra de inferência (a chamada já está acontecendo no cliente). O modelo do cliente é o modelo do judge.
 
 ### Tools MCP
 
-Duas tools no namespace raiz (sem prefixo, conforme decisão fechada SPEC §15):
+Três tools no namespace raiz (sem prefixo, conforme decisão fechada SPEC §15):
 
 - `judge.list({ rubric? })` — lista rubrics disponíveis lidas de `.harness/judges/<rubric>.md`. Filtro opcional por id.
-- `judge.review({ rubric_id, target, spec_id?, model? })` — renderiza o prompt versionado, chama o LLM, valida o output contra `<rubric>.schema.json` e devolve o JSON normalizado da SPEC §9. `target` aceita caminho de arquivo, diff bruto ou string contextual. `model` sobrescreve o default da rubric quando presente.
+- `judge.review({ rubric_id, target, spec_id? })` — renderiza o prompt versionado e devolve `{ instructions, schema, context, submission }` para o cliente MCP avaliar. **Não chama LLM.**
+- `judge.record({ rubric_id, target, result, spec_id? })` — recebe a review estruturada produzida pelo cliente, valida contra `<rubric>.schema.json`, devolve o envelope normalizado SPEC §9 e grava no steering log.
 
-Exemplo de chamada `judge.list`:
+### Fluxo em duas fases
 
-```json
-{ "rubric": "spec-adherence" }
+```
+agente  ──► judge.review(rubric_id, target, spec_id?)
+                                              │
+                                              ▼
+                              servidor renderiza prompt + schema + contexto
+                                              │
+            ◄─── { instructions, schema, context, submission } ───
+agente raciocina sobre o prompt e produz JSON conforme schema
+agente  ──► judge.record(rubric_id, target, result)
+                                              │
+                                              ▼
+                       servidor valida pelo schema, normaliza, loga
+                                              │
+                              ◄─── { tool, regulation, passed, ... } ───
 ```
 
-Resposta:
+#### `judge.list`
 
 ```json
+// input
+{ "rubric": "spec-adherence" }
+
+// output
 {
   "rubrics": [
     {
       "rubric_id": "spec-adherence",
       "regulation": "behaviour",
-      "model": "claude-sonnet-4-6",
       "description": "Avalia se a implementação cumpre a spec sem add/subtract escopo"
     }
   ]
 }
 ```
 
-Exemplo de chamada `judge.review`:
+Sem `model` no listing: a rubric não dita qual modelo usar — quem decide é o cliente.
+
+#### `judge.review` (fase 1 — preparação)
 
 ```json
+// input
 {
   "rubric_id": "spec-adherence",
   "target": "src/auth/login.ts",
   "spec_id": "auth.login"
 }
+
+// output
+{
+  "rubric_id": "spec-adherence",
+  "regulation": "behaviour",
+  "instructions": "<prompt renderizado, com placeholders <<<SPEC>>>, <<<TARGET>>>, <<<SCHEMA>>> já substituídos>",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "passed": { "type": "boolean" },
+      "summary": { "type": "string" },
+      "violations": { "type": "array", "items": { "$ref": "#/definitions/Violation" } }
+    }
+  },
+  "context": {
+    "spec": "id: auth.login\ntitle: ...\nacceptanceCriteria:\n  - ...",
+    "target": "// content of src/auth/login.ts ..."
+  },
+  "submission": {
+    "tool": "judge.record",
+    "correlation": { "rubric_id": "spec-adherence", "target": "src/auth/login.ts" }
+  }
+}
 ```
 
-Resposta (output normalizado SPEC §9 — mesmo schema dos sensors):
+`instructions` é o que o agente lê e interpreta com o próprio modelo. `schema` é o contrato de saída. `context` traz a spec e o target já carregados (servidor faz o IO). `submission` é só uma dica explícita de qual tool chamar a seguir.
+
+#### `judge.record` (fase 2 — verdict)
+
+O cliente raciocina sobre `instructions`, gera o JSON conforme `schema` e devolve:
 
 ```json
+// input
+{
+  "rubric_id": "spec-adherence",
+  "target": "src/auth/login.ts",
+  "spec_id": "auth.login",
+  "result": {
+    "passed": false,
+    "summary": "Implementação adiciona rate-limit não previsto na spec e omite o 401 para credencial inválida.",
+    "violations": [
+      {
+        "severity": "error",
+        "what": "Credencial inválida retorna 500 em vez de 401.",
+        "why": "Spec auth.login, AC-2, exige 401 para credencial inválida.",
+        "remediation": "Mapear AuthError para HTTP 401 antes do handler genérico.",
+        "filesAffected": ["src/auth/login.ts"],
+        "linesAffected": [[42, 47]]
+      },
+      {
+        "severity": "warning",
+        "what": "Adiciona rate-limit por IP não previsto na spec.",
+        "why": "Scope addition: nenhum critério menciona rate-limit.",
+        "remediation": "Remover o middleware ou abrir uma nova spec.",
+        "filesAffected": ["src/auth/login.ts"],
+        "linesAffected": [[12, 18]]
+      }
+    ]
+  }
+}
+
+// output (envelope normalizado SPEC §9 — mesmo schema dos sensors)
 {
   "tool": "spec-adherence",
   "regulation": "behaviour",
   "passed": false,
-  "summary": "Implementação adiciona rate-limit não previsto na spec e omite o retorno 401 para credencial inválida.",
+  "summary": "Implementação adiciona rate-limit não previsto na spec e omite o 401 para credencial inválida.",
   "inconclusive": false,
   "violations": [
-    {
-      "severity": "error",
-      "what": "Credencial inválida retorna 500 em vez de 401.",
-      "why": "Spec auth.login, critério AC-2, exige 401 para credencial inválida.",
-      "remediation": "Mapear AuthError para HTTP 401 antes do handler genérico de erro.",
-      "filesAffected": ["src/auth/login.ts"],
-      "linesAffected": [[42, 47]]
-    },
-    {
-      "severity": "warning",
-      "what": "Adiciona rate-limit por IP não previsto na spec.",
-      "why": "Scope addition: nenhum critério de aceitação menciona rate-limit.",
-      "remediation": "Remover o middleware ou abrir uma nova spec antes de mantê-lo.",
-      "filesAffected": ["src/auth/login.ts"],
-      "linesAffected": [[12, 18]]
-    }
+    { "severity": "error",   "what": "...", "why": "...", "remediation": "...", "filesAffected": ["..."], "linesAffected": [[42,47]] },
+    { "severity": "warning", "what": "...", "why": "...", "remediation": "...", "filesAffected": ["..."], "linesAffected": [[12,18]] }
   ]
 }
 ```
 
-Quando o judge não consegue decidir com confiança (target gigante, spec ambígua, falha de infra), o output vem com `inconclusive: true`, `inconclusiveReason` curto, `passed: false` e `violations: []`. Falha de API (timeout, rate limit) **não** vira `passed: false` — vira `inconclusive: true`.
+Se `result` não bater com o schema da rubric, `judge.record` retorna `inconclusive: true` com `inconclusiveReason: "result_failed_schema_validation"` e a lista dos campos que falharam — o cliente pode tentar de novo com correção. Quando o cliente próprio sinaliza que não consegue decidir (target enorme, spec ambígua), envia `result.passed: false` com `result.inconclusive: true` e `result.inconclusiveReason` — o servidor preserva isso no envelope final.
 
 ### Estrutura de uma rubric
 
 Cada rubric vive em dois arquivos versionados em `.harness/judges/`:
 
-- `<rubric>.md` — frontmatter YAML (id, regulation, model, description, inputs, budget) + corpo do prompt com placeholders `<<<SPEC>>>`, `<<<TARGET>>>`, `<<<SCHEMA>>>`.
+- `<rubric>.md` — frontmatter YAML (id, regulation, description, inputs) + corpo do prompt com placeholders `<<<SPEC>>>`, `<<<TARGET>>>`, `<<<SCHEMA>>>`.
 - `<rubric>.schema.json` — JSON Schema do output, derivado do schema compartilhado `SensorOutput` da SPEC §9.
 
 A rubric MVP `.harness/judges/spec-adherence.md` traz o frontmatter:
@@ -579,21 +645,16 @@ A rubric MVP `.harness/judges/spec-adherence.md` traz o frontmatter:
 ---
 id: spec-adherence
 regulation: behaviour
-model: claude-sonnet-4-6
 description: Avalia se a implementação cumpre a spec sem add/subtract escopo
 inputs:
   - kind: target
     optional: false
   - kind: spec-ref
     optional: false
-budget:
-  maxTokensInput: 30000
-  maxTokensOutput: 2000
-  maxLatencySeconds: 60
 ---
 ```
 
-O prompt instrui o juiz a usar `passed: true` somente quando o artefato satisfaz **cada** critério de aceitação **e** não introduz comportamento fora da spec, com regras explícitas para subtração de escopo, adição de escopo e contradição direta. Cada `violation` carrega `severity`, `what`, `why` (referência à cláusula da spec), `remediation`, `filesAffected` e `linesAffected`.
+Sem `model:` e sem `budget:` — essas decisões pertencem ao cliente que vai executar a inferência. O prompt instrui o juiz a usar `passed: true` somente quando o artefato satisfaz **cada** critério de aceitação **e** não introduz comportamento fora da spec, com regras explícitas para subtração de escopo, adição de escopo e contradição direta. Cada `violation` carrega `severity`, `what`, `why` (referência à cláusula da spec), `remediation`, `filesAffected` e `linesAffected`.
 
 O schema acompanhante `.harness/judges/spec-adherence.schema.json` fixa a identidade do output:
 
@@ -606,19 +667,24 @@ O schema acompanhante `.harness/judges/spec-adherence.schema.json` fixa a identi
 
 e define `Violation` com `severity` em `error | warning | info`, `linesAffected` como array de tuplas `[startLine, endLine]` e `guideUri` opcional no scheme `harness://`.
 
-### Determinismo proxy
+### Determinismo e qualidade da review
 
-LLM não é determinístico, mas três decisões reduzem variância a um nível operacional:
+Sem chamada de LLM no servidor, três decisões mantêm a review verificável:
 
-- `temperature: 0` em toda chamada — sem exceções.
-- **Prompt versionado em arquivo.** O conteúdo de `.harness/judges/<rubric>.md` é o prompt; mudanças passam por commit/review como qualquer código.
-- **Output estruturado validado.** A resposta do LLM é validada contra `<rubric>.schema.json` (zod gerado a partir dele). JSON inválido dispara um único retry com mensagem corretiva; segundo erro vira `inconclusive: true`.
+- **Prompt versionado em arquivo.** Mudança em `.harness/judges/<rubric>.md` passa por commit/review como qualquer código. O agente nunca improvisa o prompt.
+- **Schema obrigatório.** A resposta do cliente é validada antes de virar evidência. JSON inválido vira `inconclusive: true` com motivo estruturado.
+- **Steering log audita o passado.** Toda chamada de `judge.record` deixa rastro em `.harness/.local/steering/log.jsonl`. Padrões de violations recorrentes podem virar guides via `harness.steer.suggest`.
 
-### Modelo default e API key
+Determinismo do modelo (temperatura, seed, top-p) é decisão **do cliente**: cliente que quer review reprodutível roda em modo determinístico; cliente que prefere modelo barato escolhe outro. O servidor não tem opinião.
 
-Modelo default `claude-sonnet-4-6` (SPEC §15, decisão fechada), declarado no frontmatter da rubric e sobrescritível por chamada via parâmetro `model` em `judge.review`.
+### Por que sem LLM no servidor
 
-A `ANTHROPIC_API_KEY` é lida **exclusivamente** da variável de ambiente do processo (SPEC §7). Nunca dentro de `.harness/`. O validador do harness rejeita arquivos da pasta que contenham strings com forma de chave de API.
+Razões deliberadas:
+
+- **Zero lock-in de modelo.** Funciona com qualquer cliente MCP — Claude Code (Sonnet/Opus), Cursor (multi-modelo), Codex, agentes custom com Llama local.
+- **Zero gestão de chave de API no servidor.** Não há `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc. O servidor é stateless de credencial.
+- **Zero custo extra.** A chamada de inferência já está acontecendo no loop do cliente — reaproveitamos o mesmo modelo, tokens e contexto.
+- **MCP-nativo.** O cliente é, por definição, o LLM. Pedir para ele realizar a inferência é mais alinhado ao protocolo do que abrir um caller paralelo no servidor.
 
 ### Output normalizado
 
@@ -628,7 +694,7 @@ Judge e sensor compartilham o mesmo formato de saída (SPEC §9):
 { tool, regulation, passed, summary, inconclusive, violations[] }
 ```
 
-Isso permite ao agente tratar resultado de `sensor.run` e de `judge.review` pela mesma pipeline de leitura, agregação e steering log. `regulation` é obrigatório em toda rubric — judges defaultam para `behaviour`, que é o lar natural do bloco de avaliação inferencial.
+Isso permite ao agente tratar resultado de `sensor.run` e de `judge.record` pela mesma pipeline de leitura, agregação e steering log. `regulation` é obrigatório em toda rubric — judges defaultam para `behaviour`, que é o lar natural do bloco de avaliação inferencial.
 
 ---
 
@@ -674,12 +740,12 @@ Carrega a spec, executa cada item de `checks[]` contra o `artifact` informado, e
 
 Para cada `check`:
 
-- `{ kind: sensor, id: <sensor_id> }` → invoca o runner equivalente a `sensor.run({ id, target: artifact })`.
-- `{ kind: judge, rubric: <rubric_id> }` → invoca o runner equivalente a `judge.review({ rubric_id, target: artifact, spec_id })`.
+- `{ kind: sensor, id: <sensor_id> }` → invoca o runner equivalente a `sensor.run({ id, target: artifact })` **in-line** e adiciona o resultado ao agregado.
+- `{ kind: judge, rubric: <rubric_id> }` → **não é executado pelo servidor.** O servidor renderiza o prompt da rubric (igual `judge.review` faria) e devolve um sub-resultado `pending: requires_agent_review` com `instructions`, `schema`, `context` e `submission`. O agente é responsável por avaliar cada review com seu próprio modelo e registrar via `judge.record`, ou anexar a review como `evidence` em `contract.task.complete`.
 
-Sensor ou rubric inexistente, timeout, command not found — tudo vira um sub-resultado `inconclusive: true` com `inconclusiveReason`, nunca exception. O agregado segue a regra: `passed` só é `true` se todos os checks passaram; `inconclusive` é `true` quando nada falhou de fato mas algum check ficou inconclusivo. Violations são concatenadas (`flatMap`) preservando proveniência.
+Sensor ou rubric inexistente, timeout, command not found — tudo vira um sub-resultado `inconclusive: true` com `inconclusiveReason`, nunca exception. O agregado segue a regra: `passed` só é `true` se todos os sensor checks passaram **e** não há judge checks pendentes; `inconclusive` é `true` quando nada falhou de fato mas algum check ficou inconclusivo. Quando há judge checks pendentes, `passed: false`, `inconclusive: false` e o campo `pending[]` lista o que falta o agente resolver. Violations são concatenadas (`flatMap`) preservando proveniência.
 
-É essa invocação que materializa o princípio "Behaviour harness = Contracts + Judges": a spec é o ponto onde sensor determinístico e judge LLM rodam juntos contra o mesmo artefato sob a mesma régua.
+É essa orquestração que materializa o princípio "Behaviour harness = Contracts + Judges": sensor determinístico roda no servidor, judge inferencial roda no cliente, e a spec é a régua que amarra os dois sob o mesmo artefato.
 
 Input:
 
@@ -898,7 +964,7 @@ Sessões alimentam `harness.steer.suggest` de forma **indireta**: o steer.sugges
 
 O steering loop é o ciclo **human-in-the-loop** descrito na SPEC §8 que fecha o aprendizado sobre o próprio harness: cada execução de sensor ou judge produz evidência estruturada → uma tool agrega essa evidência e propõe melhorias → o humano aprova → o harness ganha um novo guide e fica mais inteligente na execução seguinte. Esse ciclo é o **entregável estratégico do produto** — sem ele, `anyharness` vira mais uma biblioteca de wrappers genéricos sobre ESLint e a Anthropic API. Com ele, o harness evolui junto com o time.
 
-Toda chamada de `sensor.run` e `judge.review` registra um evento no log estruturado em `.harness/.local/steering/log.jsonl`. O log é append-only e tem **único ponto de escrita**: `recordSteeringEvent` em `src/sessions/steering-log.ts`. Sensors e judges não escrevem direto no arquivo — chamam essa função, que valida o evento contra `SteeringEvent` (zod) e anexa.
+Toda chamada de `sensor.run` e `judge.record` registra um evento no log estruturado em `.harness/.local/steering/log.jsonl`. O log é append-only e tem **único ponto de escrita**: `recordSteeringEvent` em `src/sessions/steering-log.ts`. Sensors e judges não escrevem direto no arquivo — chamam essa função, que valida o evento contra `SteeringEvent` (zod) e anexa. Note que `judge.review` por si só (fase de preparação) não emite evento — só `judge.record`, que carrega o verdict real do cliente.
 
 Formato real do evento conforme SPEC §8 e schema em `src/shared/schemas/steering-event.ts`:
 
@@ -972,7 +1038,7 @@ Para adicionar um workflow novo, crie `.harness/workflows/<id>.md` com instruç�
 4. **Contracts atacam behaviour explicitamente.** Spec é feedforward; Task é unidade verificável; `contract.spec.validate` é o teste comportamental.
 5. **Sessions persistem o steering loop.** Toda execução de sensor/judge alimenta um log que `harness.steer.suggest` consulta.
 6. **Local-first, filesystem-first.** `.harness/` versionável no Git, igual `.context/` do `@dotcontext/cli`.
-7. **Determinismo proxy para judges.** `temperature: 0`, prompts versionados em `.harness/judges/*.md`.
+7. **Judges não chamam LLM no servidor.** `judge.review` devolve prompt+schema+contexto; o cliente MCP conectado faz a inferência; `judge.record` valida pelo schema. Determinismo é do cliente; o servidor garante validação e versionamento do prompt.
 8. **Sem lock-in de cliente.** Funciona em Claude Code, Cursor, Codex (qualquer cliente MCP).
 9. **Plugável, não monolítico.** Sensor adapters fazem shell-out pra ferramentas existentes (eslint, tsc, semgrep, ArchUnit). Não substitui.
 10. **Steering humano é cidadão de primeira classe.** `sensor.register` e `harness.steer.suggest` existem porque o harness evolui.
@@ -997,7 +1063,7 @@ Posicionamento na tese "Contexto é o Novo Código": harness engineering é uma 
 - Servidor MCP rodando em stdio em <1s cold start.
 - Cliente MCP de teste consegue: listar guides, ler guide via URI, listar sensors, rodar sensor, rodar judge, abrir/anexar/recuperar session, ler/validar spec, pegar task, completar task.
 - `sensor.run` para 3 adapters reais (eslint, tsc, semgrep) com output normalizado.
-- 1 judge funcional (`spec-adherence`) com prompt versionado, chamada Anthropic, output validado por schema.
+- 1 rubric funcional (`spec-adherence`) com prompt versionado e schema; cliente MCP recebe via `judge.review`, executa a review no próprio modelo e registra via `judge.record` com validação por schema.
 - `harness.steer.suggest` retorna sugestões coerentes a partir de log com 20+ eventos.
 - Funciona em Claude Code com `.mcp.json` simples; testado também em Cursor.
 

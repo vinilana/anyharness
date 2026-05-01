@@ -22,10 +22,6 @@ import {
 import type { ZodTypeAny, z } from 'zod';
 
 import { harnessPaths, ensureLocalDirs, type HarnessPaths } from '../storage/paths.js';
-import {
-  AnthropicRunner,
-  type LlmRunner,
-} from '../judges/index.js';
 import { buildToolRegistry, toJsonSchema, type AnyToolDefinition } from './registry.js';
 import { ResourceManager } from './resources.js';
 import { listPrompts, getPrompt } from './prompts.js';
@@ -37,8 +33,6 @@ const SERVER_VERSION = '0.0.0';
 export interface CreateHarnessServerOptions {
   /** Filesystem root for the harness (defaults to env or `.harness`). */
   harnessRoot: string;
-  /** Optional LLM runner injection (test override). */
-  llmRunner?: LlmRunner;
 }
 
 export interface HarnessServerHandle {
@@ -57,11 +51,7 @@ export function createHarnessServer(
 ): HarnessServerHandle {
   const paths = harnessPaths(opts.harnessRoot);
 
-  // Lazy-construct the LLM runner so projects that never invoke judges don't
-  // need ANTHROPIC_API_KEY just to run sensors / contracts / sessions.
-  const llmRunner: LlmRunner = opts.llmRunner ?? new LazyAnthropicRunner();
-
-  const tools = buildToolRegistry({ paths, llmRunner });
+  const tools = buildToolRegistry({ paths });
   const toolMap = new Map<string, AnyToolDefinition>();
   for (const t of tools) toolMap.set(t.name, t);
 
@@ -260,21 +250,3 @@ function writeTelemetry(paths: HarnessPaths, event: TelemetryEvent): void {
   }
 }
 
-/**
- * Defers Anthropic client construction (and the API-key check) until the first
- * judge call. This lets the server start without ANTHROPIC_API_KEY for users
- * who never call `judge.review`.
- */
-class LazyAnthropicRunner implements LlmRunner {
-  private inner: LlmRunner | null = null;
-
-  async run(
-    prompt: string,
-    opts: Parameters<LlmRunner['run']>[1],
-  ): ReturnType<LlmRunner['run']> {
-    if (!this.inner) {
-      this.inner = new AnthropicRunner();
-    }
-    return this.inner.run(prompt, opts);
-  }
-}

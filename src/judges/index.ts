@@ -1,10 +1,22 @@
 // Owner: harness-judges
-// Tools: judge.list, judge.review. Anthropic-backed inferential runner.
-// Rubrics in .harness/judges/<rubric>.md. See SPEC §3, §4, §7, §9.
+// Tools: judge.list, judge.review, judge.record. SPEC §3, §4, §5.7, §7, §9, §15.6.
+//
+// As of §15.6 the server does NOT call an LLM — the connected MCP client
+// performs the inference. There is no `LlmRunner`, no `AnthropicRunner`, and
+// no `ANTHROPIC_API_KEY` anywhere in this package.
 
-export type { LlmRunner, LlmRunOptions, LlmRunResult } from './llm-runner.js';
-export { AnthropicRunner, computeCostUsd, priceFor } from './llm-runner.js';
 export type { LoadedRubric } from './rubric-loader.js';
 export { loadRubric, loadRubrics } from './rubric-loader.js';
-export { reviewWithJudge, RubricNotFoundError } from './runner.js';
-export { handleJudgeList, handleJudgeReview } from './handlers.js';
+export {
+  prepareJudgeReview,
+  renderRubric,
+  recordJudgeResult,
+  RubricNotFoundError,
+  SpecNotFoundError,
+  TargetTooLargeError,
+} from './runner.js';
+export {
+  handleJudgeList,
+  handleJudgeReview,
+  handleJudgeRecord,
+} from './handlers.js';

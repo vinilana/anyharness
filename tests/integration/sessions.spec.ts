@@ -47,7 +47,7 @@ describe('sessions lifecycle + steering log', () => {
       {
         timestamp: new Date(baseTs).toISOString(),
         kind: 'tool_call',
-        tool: 'sensor.run',
+        tool: 'sensor_run',
         args: { id: 'tsc' },
       },
       {

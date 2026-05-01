@@ -44,7 +44,7 @@ A imagem que serviu de base vai além da Birgitta em três pontos importantes:
 | ------------------------------------------------ | ----------------------- | ---------------------------------------------------------- | ----------------------- |
 | **Guides** (Agents.md, Rules, Skills, Subagents) | `resources/`            | `harness://guides/{kind}/{id}`                             | feedforward             |
 | **Sensors** (linters, type-check, structural)    | `tools/`                | `sensor.run`, `sensor.list`, `sensor.register`             | feedback computational  |
-| **Judges** (LLM-as-judge)                        | `tools/`                | `judge.review`, `judge.list`                               | feedback inferential    |
+| **Judges** (rubrics inferenciais)                | `tools/`                | `judge.list`, `judge.review`, `judge.record`               | feedback inferential (cliente avalia) |
 | **Sessions**                                     | `tools/` + `resources/` | `session.start`, `session.append`, `session.get`           | estado                  |
 | **Contracts → Specs**                            | `resources/` + `tools/` | `harness://contracts/specs/{id}`, `contract.spec.validate` | feedforward (behaviour) |
 | **Contracts → Tasks**                            | `tools/`                | `contract.task.next`, `contract.task.complete`             | execução                |
@@ -56,7 +56,7 @@ A imagem que serviu de base vai além da Birgitta em três pontos importantes:
 
 ## 4. Surface mínima do MVP
 
-12 tools, 3 resource kinds, prompts.
+13 tools, 3 resource kinds, prompts.
 
 ```
 # Guides (resources)
@@ -69,9 +69,10 @@ sensor.list(kind?, regulation?)             # regulation: maintainability|fitnes
 sensor.run(id, target)                      # output normalizado pra LLM consumir
 sensor.register(id, command, schema)        # human steering
 
-# Judges (tools — inferential)
+# Judges (tools — inferential, executados pelo cliente MCP)
 judge.list(rubric?)
-judge.review(rubric_id, target, model?)
+judge.review(rubric_id, target, spec_id?)            # devolve prompt + schema + contexto; NÃO chama LLM
+judge.record(rubric_id, target, result, spec_id?)    # cliente entrega a avaliação; servidor valida pelo schema, normaliza e loga
 
 # Sessions (tools)
 session.start(workflow, contract_id?)
@@ -112,7 +113,7 @@ Permite filtrar `sensor.list({ regulation: "behaviour" })` e cruzar coverage por
 4. **Contracts atacam behaviour explicitamente.** Spec é feedforward; Task é unidade verificável; `contract.spec.validate` é o teste comportamental.
 5. **Sessions persistem o steering loop.** Toda execução de sensor/judge alimenta um log que `harness.steer.suggest` consulta.
 6. **Local-first, filesystem-first.** `.harness/` versionável no Git, igual `.context/` do `@dotcontext/cli`. Postgres só se virar SaaS.
-7. **Determinismo proxy para judges.** `temperature: 0`, prompts versionados em `.harness/judges/*.md`.
+7. **Judges são prompt+schema, não LLM caller.** O servidor renderiza a rubric e valida o output contra schema; a inferência é executada pelo cliente MCP que está conectado (Claude Code, Cursor, Codex). Determinismo é responsabilidade do cliente; o servidor garante apenas validação e versionamento do prompt em `.harness/judges/*.md`.
 8. **Sem lock-in de agente.** Funciona em Claude Code, Cursor, Codex (qualquer cliente MCP).
 9. **Plugável, não monolítico.** Sensor adapters fazem shell-out pra ferramentas existentes (eslint, tsc, semgrep, ArchUnit). Não substitui.
 10. **Steering humano é cidadão de primeira classe.** `sensor.register` e `harness.steer.suggest` existem porque o harness evolui.
@@ -159,7 +160,7 @@ Filesystem, versionado em Git. Estrutura:
 - **TypeScript +** `@modelcontextprotocol/sdk` — match com o stack.
 - **Storage:** `.harness/` filesystem (versionável). Postgres só se virar SaaS.
 - **Sensor adapters:** shell-out pra ferramentas existentes (eslint, tsc, semgrep, ArchUnit) com wrapper que normaliza output pra LLM consumir.
-- **Judges:** prompts em `.harness/judges/*.md` + caller pra Anthropic API (`@anthropic-ai/sdk`).
+- **Judges:** prompts em `.harness/judges/*.md` + JSON Schema em `.harness/judges/*.schema.json`. Sem caller de LLM no servidor — a inferência é feita pelo cliente MCP que está conectado, e o servidor apenas valida o output contra o schema da rubric.
 - **Transport:** stdio (default; HTTP/SSE futuro).
 - **Schema validation:** `zod` em todos os tool inputs/outputs.
 
@@ -216,9 +217,9 @@ Tool retorna JSON consumível por LLM (sem stream de stdout cru):
 `Spec` é a descrição comportamental (feedforward). `Task` é unidade verificável que cumpre parte da spec.
 
 - `harness://contracts/specs/{id}` — resource. Markdown com metadata (acceptance criteria, examples).
-- `contract.spec.validate(id, artifact)` — roda checks declarados na spec contra o artefato (pode invocar sensors/judges relevantes).
+- `contract.spec.validate(id, artifact)` — roda checks declarados na spec contra o artefato. **Sensor checks** são executados in-line. **Judge checks** não são inferidos pelo servidor: cada um é devolvido como sub-resultado `pending: requires_agent_review` com o prompt já renderizado, e o agente os resolve via `judge.review` + `judge.record`. O resultado final é agregado quando o agente re-submete (ou anexa as reviews como `evidence` em `contract.task.complete`).
 - `contract.task.next(spec_id)` — retorna próxima task a executar (sequencial ou priorizada).
-- `contract.task.complete(task_id, evidence)` — marca task como concluída com evidência (output de sensor, link de PR, etc.).
+- `contract.task.complete(task_id, evidence)` — marca task como concluída com evidência (output de sensor, judge review registrado via `judge.record`, link de PR, etc.).
 
 Spec format mínimo:
 
@@ -259,9 +260,9 @@ Sessões alimentam `harness.steer.suggest` indiretamente: padrões em sessões v
 ## 12. Critérios de Sucesso (MVP)
 
 1. Servidor MCP roda em stdio em <1s cold start.
-2. Cliente MCP de teste consegue: listar guides, ler guide via URI, listar sensors, rodar sensor, rodar judge, abrir/anexar/recuperar session, ler/validar spec, pegar task, completar task.
+2. Cliente MCP de teste consegue: listar guides, ler guide via URI, listar sensors, rodar sensor, executar fluxo `judge.review` → `judge.record`, abrir/anexar/recuperar session, ler/validar spec, pegar task, completar task.
 3. `sensor.run` para 3 adapters reais (eslint, tsc, semgrep) com output normalizado.
-4. 1 judge funcional (`spec-adherence`) com prompt versionado, chamada Anthropic, output validado por schema.
+4. 1 rubric funcional (`spec-adherence`) com prompt versionado e schema; cliente MCP recebe via `judge.review`, executa a review no próprio modelo e registra via `judge.record` com validação por schema.
 5. `harness.steer.suggest` retorna sugestões coerentes a partir de log com 20+ eventos.
 6. Funciona em Claude Code com `.mcp.json` simples; testado também em Cursor.
 
@@ -298,5 +299,5 @@ Posicionamento na tese "Contexto é o Novo Código": harness engineering é uma 
 3. **URI scheme:** `harness://`.
 4. `**.harness/sessions/` e `steering/log.jsonl`:** gitignored em `.harness/.local/` por default. Override via config (futuro).
 5. **Workflows:** expostos primariamente como `prompts/` MCP (`workflow.PREVC`, `workflow.bug-fix`); também acessíveis como resource `harness://workflows/<id>` para clientes que não suportam `prompts/`.
-6. **Modelo default do judge:** `claude-sonnet-4-6`.
+6. **Judges sem LLM no servidor.** `judge.review` devolve prompt+schema+contexto; o cliente MCP executa a inferência com seu próprio modelo; `judge.record` valida e loga. Sem `ANTHROPIC_API_KEY`, sem default model, sem dependência de `@anthropic-ai/sdk`.
 

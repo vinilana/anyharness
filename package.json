@@ -20,7 +20,6 @@
     "dev": "tsx src/bin.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.30.0",
     "@modelcontextprotocol/sdk": "^1.0.0",
     "chokidar": "^3.6.0",
     "execa": "^9.0.0",
