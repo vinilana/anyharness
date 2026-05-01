@@ -1,0 +1,17 @@
+id: example-signup
+title: User can sign up via magic link
+acceptanceCriteria:
+  - POST /auth/signup returns 200 with email param
+  - Email is sent via SES
+checks:
+  - kind: sensor
+    id: tsc
+  - kind: judge
+    rubric: spec-adherence
+tasks:
+  - id: signup-handler
+    description: Implement /auth/signup handler
+    acceptanceRefs: [0]
+  - id: signup-ses
+    description: Wire SES sender
+    acceptanceRefs: [1]
